@@ -1,0 +1,37 @@
+# GKE log collector + REST API (port 8888)
+# Build from repository root: docker build -f docker/Dockerfile.logger -t devops-armory/logger .
+# syntax=docker/dockerfile:1
+ARG RUST_IMAGE=rust:1-bookworm
+FROM ${RUST_IMAGE} AS builder
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config libssl-dev libpq-dev cmake perl make g++ \
+    && rm -rf /var/lib/apt/lists/*
+COPY . .
+RUN cargo build --release --locked --bin logger && \
+    cp /app/target/release/logger /usr/local/bin/logger
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates libssl3 libpq5 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bin/logger /usr/local/bin/logger
+
+# Runtime configuration — override via docker-compose.yml / .env.
+# GKE_CLUSTER_ENDPOINT is a bare host (no https:// and no :443); the library
+# builds "https://{GKE_CLUSTER_ENDPOINT}:443/api/v1/..." itself.
+ENV RUST_LOG=info \
+    DATABASE_URL="" \
+    GKE_CLUSTER_ENDPOINT="" \
+    GKE_CLUSTER_NAMESPACE=default \
+    GKE_CLUSTER_REGION="" \
+    GCP_ID="" \
+    PROJECT_NAME="" \
+    GKE_POD_PHRASES="" \
+    CORS_ALLOWED_ORIGIN=http://localhost:8080 \
+    GCP_AUTH_METHOD=iam \
+    TOKEN_REFRESH_SECS=3540
+
+EXPOSE 8888
+ENTRYPOINT ["/usr/local/bin/logger"]

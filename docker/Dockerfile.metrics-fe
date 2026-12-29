@@ -1,0 +1,27 @@
+# Web UI for browsing collected pod metrics (port 8081)
+# Build from repository root: docker build -f docker/Dockerfile.metrics-fe -t devops-armory/metrics-fe .
+# syntax=docker/dockerfile:1
+ARG RUST_IMAGE=rust:1-bookworm
+FROM ${RUST_IMAGE} AS builder
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config libssl-dev libpq-dev cmake perl make g++ \
+    && rm -rf /var/lib/apt/lists/*
+COPY . .
+RUN cargo build --release --locked --bin metrics_fe && \
+    cp /app/target/release/metrics_fe /usr/local/bin/metrics_fe
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates libssl3 libpq5 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bin/metrics_fe /usr/local/bin/metrics_fe
+
+# METRICS_API_BASE_URL must point to the metrics REST API including "/pod-metrics".
+ENV RUST_LOG=info \
+    METRICS_API_BASE_URL=http://monitoring:8889/pod-metrics \
+    METRICS_FE_LISTEN_ADDR=0.0.0.0:8081
+
+EXPOSE 8081
+ENTRYPOINT ["/usr/local/bin/metrics_fe"]

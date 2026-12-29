@@ -56,12 +56,11 @@ async fn index() -> impl Responder {
 #[post("/submit")]
 async fn submit(
     form: web::Form<InputForm>,
-    api_base_url: String
+    api_base_url: web::Data<String>
 ) -> impl Responder {
-    let api_base = api_base_url;
     let url = format!(
         "{}/{}?project_id={}&region={}&host={}&message={}&date_from={}&date_to={}&offset=0",
-        api_base,
+        api_base_url.get_ref(),
         urlencoding::encode(&form.google_project_id),
         urlencoding::encode(&form.project_id),
         urlencoding::encode(&form.region),
@@ -180,9 +179,32 @@ async fn submit(
         .body(html)
 }
 
+/// Simple web UI to browse collected logs.
+///
+/// `LOGGER_API_BASE_URL` must point at the log collector API, e.g.
+/// "http://127.0.0.1:8888/logs"; `LOGGER_FE_LISTEN_ADDR` sets the bind address
+/// (default "0.0.0.0:8080" so the UI is reachable from outside a container).
 pub async fn collector_fe() -> std::io::Result<()> {
-    HttpServer::new(|| App::new().service(index).service(submit))
-        .bind(("127.0.0.1", 8080))?
+    let api_base_url = std::env::var("LOGGER_API_BASE_URL")
+        .unwrap_or_else(|_| "http://127.0.0.1:8888/logs".to_string());
+    let listen_addr = std::env::var("LOGGER_FE_LISTEN_ADDR")
+        .unwrap_or_else(|_| "0.0.0.0:8080".to_string());
+
+    collector_fe_on(&listen_addr, api_base_url).await
+}
+
+/// Same UI as [`collector_fe`], with an explicit bind address and API base URL.
+pub async fn collector_fe_on(
+    listen_addr: &str,
+    api_base_url: String,
+) -> std::io::Result<()> {
+    HttpServer::new(move || {
+        App::new()
+            .app_data(web::Data::new(api_base_url.clone()))
+            .service(index)
+            .service(submit)
+    })
+        .bind(listen_addr)?
         .run()
         .await
 }

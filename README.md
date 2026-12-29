@@ -114,6 +114,54 @@ You must provide:
     - RAM metrics for pods
     - Pod health (shown regardless of requests/limits)
 
+## Docker Stack (logging + monitoring)
+
+`docker-compose.yml` runs the full stack: PostgreSQL, the GKE log collector with its
+REST API (`logger`), the log web UI (`logger-fe`), the pod metrics collector with
+its REST API (`monitoring`), and the metrics web UI (`metrics-fe`). Embedded
+Diesel migrations for both collectors run automatically at startup.
+
+```bash
+cp .env.example .env
+# edit .env with your GKE endpoint, namespace, region, GCP_ID and PROJECT_NAME
+docker compose up --build -d
+```
+
+| Service | URL | Description |
+|---|---|---|
+| `logger` | `http://localhost:8888/logs/{GCP_ID}` | Log collector + REST API |
+| `logger-fe` | `http://localhost:8080` | Browse collected logs |
+| `monitoring` | `http://localhost:8889/pod-metrics/{GCP_ID}` | Pod metrics collector + REST API |
+| `metrics-fe` | `http://localhost:8081` | Browse collected pod metrics |
+| `postgres` | `localhost:5432` | Shared PostgreSQL database |
+
+Environment variables are declared in each `docker/Dockerfile.*` and documented
+in `.env.example`. Key ones:
+
+- `DATABASE_URL` — PostgreSQL connection string (composed from `POSTGRES_*` vars).
+- `GKE_CLUSTER_ENDPOINT` — **bare hostname or IP only** (no `https://`, no `:443`;
+  the library builds `https://{endpoint}:443/api/v1/...`).
+- `GKE_CLUSTER_NAMESPACE` — single namespace to collect from; run another
+  collector instance per namespace if needed.
+- `GKE_CLUSTER_REGION`, `GCP_ID`, `PROJECT_NAME` — labels stored on collected
+  rows and used as filters in the web UIs (`GCP_ID` is the API path segment).
+- `GKE_POD_PHRASES` — comma-separated pod-name substrings; empty collects all pods.
+- `CORS_ALLOWED_ORIGIN` (compose maps `LOGGER_CORS_ORIGIN` / `METRICS_CORS_ORIGIN`)
+  — exact browser origin; wildcard `*` is not supported.
+- `GCP_TOKEN` — pre-issued bearer token, or use `GCP_AUTH_METHOD=iam` (default,
+  Application Default Credentials via `GOOGLE_APPLICATION_CREDENTIALS` or GCE/GKE
+  metadata server) / `service-account` (`GCP_PROJECT` + `GCP_CREDENTIALS_PATH`).
+  With `iam` or `service-account`, tokens are re-fetched every
+  `TOKEN_REFRESH_SECS` (default 3540s); a static `GCP_TOKEN` is reused as-is.
+- `USE_CGROUP_V2` (default `true`) and `POLL_INTERVAL_SECS` (default 60) for
+  `monitoring`.
+
+To use a ServiceAccount JSON file, uncomment the optional `volumes` mount in
+`docker-compose.yml` and set `GOOGLE_APPLICATION_CREDENTIALS=/run/secrets/gcp-sa.json`
+in `.env`. The token needs RBAC to `list pods`, `get pods/log`, `get pods`, and
+`create pods/exec` (for metrics), and network access to the GKE control plane on
+TCP 443.
+
 ## Coming Soon
 
 1. Creating GCS
@@ -152,7 +200,9 @@ or
 | `examples/` | 17 practical usage examples |
 | `src/` | 11 library modules organized by domain |
 | `toml/` | 2 config files (`config.toml`, `example.json`) |
-| `.gitignore` | Standard git ignore |
+| `docker/` | Dockerfiles for logger, logger-fe, monitoring and metrics-fe |
+| `docker-compose.yml`, `.env.example` | Full logging + monitoring stack with PostgreSQL |
+| `.gitignore`, `.dockerignore` | Git and Docker build ignore rules |
 | `Cargo.toml` / `Cargo.lock` | Rust project metadata |
 | `LICENSE` | MIT License |
 | `README.md` | This file |

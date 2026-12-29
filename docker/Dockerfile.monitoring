@@ -1,0 +1,39 @@
+# GKE pod CPU/RAM/health metrics collector + REST API (port 8889)
+# Build from repository root: docker build -f docker/Dockerfile.monitoring -t devops-armory/monitoring .
+# syntax=docker/dockerfile:1
+ARG RUST_IMAGE=rust:1-bookworm
+FROM ${RUST_IMAGE} AS builder
+
+WORKDIR /app
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    pkg-config libssl-dev libpq-dev cmake perl make g++ \
+    && rm -rf /var/lib/apt/lists/*
+COPY . .
+RUN cargo build --release --locked --bin metrics_collector && \
+    cp /app/target/release/metrics_collector /usr/local/bin/metrics_collector
+
+FROM debian:bookworm-slim
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates libssl3 libpq5 \
+    && rm -rf /var/lib/apt/lists/*
+COPY --from=builder /usr/local/bin/metrics_collector /usr/local/bin/metrics_collector
+
+# Runtime configuration — override via docker-compose.yml / .env.
+# GKE_CLUSTER_ENDPOINT is a bare host (no https:// and no :443); the library
+# builds "https://{GKE_CLUSTER_ENDPOINT}:443/api/v1/..." itself.
+ENV RUST_LOG=info \
+    DATABASE_URL="" \
+    GKE_CLUSTER_ENDPOINT="" \
+    GKE_CLUSTER_NAMESPACE=default \
+    GKE_CLUSTER_REGION="" \
+    GCP_ID="" \
+    PROJECT_NAME="" \
+    GKE_POD_PHRASES="" \
+    CORS_ALLOWED_ORIGIN=http://localhost:8081 \
+    GCP_AUTH_METHOD=iam \
+    USE_CGROUP_V2=true \
+    POLL_INTERVAL_SECS=60 \
+    TOKEN_REFRESH_SECS=3540
+
+EXPOSE 8889
+ENTRYPOINT ["/usr/local/bin/metrics_collector"]
