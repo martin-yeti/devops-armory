@@ -213,15 +213,27 @@ async fn submit(
 
 /// Simple web UI to browse collected pod cpu/ram metrics
 /// `api_base_url` must point at the pod-metrics collector API, e.g.
-/// "http://127.0.0.1:8889/pod-metrics"
+/// "http://127.0.0.1:8889/pod-metrics". `METRICS_FE_LISTEN_ADDR` sets the bind
+/// address (default "0.0.0.0:8081" so the UI is reachable from outside a container).
 pub async fn collector_fe(api_base_url: String) -> std::io::Result<()> {
+    let listen_addr = std::env::var("METRICS_FE_LISTEN_ADDR")
+        .unwrap_or_else(|_| "0.0.0.0:8081".to_string());
+
+    collector_fe_on(&listen_addr, api_base_url).await
+}
+
+/// Same UI as [`collector_fe`], with an explicit bind address and API base URL.
+pub async fn collector_fe_on(
+    listen_addr: &str,
+    api_base_url: String,
+) -> std::io::Result<()> {
     HttpServer::new(move || {
         App::new()
             .app_data(web::Data::new(api_base_url.clone()))
             .service(index)
             .service(submit)
     })
-        .bind(("127.0.0.1", 8081))?
+        .bind(listen_addr)?
         .run()
         .await
 }

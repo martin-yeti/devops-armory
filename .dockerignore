@@ -1,0 +1,7 @@
+.git
+.gitignore
+target
+.env
+.env.*
+!.env.example
+**/*.md

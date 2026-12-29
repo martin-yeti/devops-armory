@@ -1,0 +1,148 @@
+# Full logging + monitoring stack for devops-armory.
+# Copy .env.example to .env and fill in your GKE/GCP settings, then:
+#   docker compose up --build -d
+#
+# Services:
+#   postgres    - shared PostgreSQL database (embedded Diesel migrations run on collector startup)
+#   logger      - GKE log collector + REST API on :8888 (GET /logs/{GCP_ID})
+#   logger-fe   - web UI for browsing logs on :8080
+#   monitoring  - GKE pod CPU/RAM/health collector + REST API on :8889 (GET /pod-metrics/{GCP_ID})
+#   metrics-fe  - web UI for browsing pod metrics on :8081
+
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment:
+      POSTGRES_USER: ${POSTGRES_USER:-armory}
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-change-me}
+      POSTGRES_DB: ${POSTGRES_DB:-armory}
+    ports:
+      - "${POSTGRES_PORT:-5432}:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $${POSTGRES_USER} -d $${POSTGRES_DB}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
+    restart: unless-stopped
+
+  logger:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.logger
+    depends_on:
+      postgres:
+        condition: service_healthy
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-armory}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-armory}
+      GKE_CLUSTER_ENDPOINT: ${GKE_CLUSTER_ENDPOINT:?Set GKE_CLUSTER_ENDPOINT in .env}
+      GKE_CLUSTER_NAMESPACE: ${GKE_CLUSTER_NAMESPACE:-default}
+      GKE_CLUSTER_REGION: ${GKE_CLUSTER_REGION:?Set GKE_CLUSTER_REGION in .env}
+      GCP_ID: ${GCP_ID:?Set GCP_ID in .env}
+      PROJECT_NAME: ${PROJECT_NAME:?Set PROJECT_NAME in .env}
+      GKE_POD_PHRASES: ${GKE_POD_PHRASES:-}
+      CORS_ALLOWED_ORIGIN: ${LOGGER_CORS_ORIGIN:-http://localhost:8080}
+      GCP_AUTH_METHOD: ${GCP_AUTH_METHOD:-iam}
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+      GCP_PROJECT: ${GCP_PROJECT:-}
+      GCP_CREDENTIALS_PATH: ${GCP_CREDENTIALS_PATH:-}
+      GCP_TOKEN: ${GCP_TOKEN:-}
+      TOKEN_REFRESH_SECS: ${TOKEN_REFRESH_SECS:-3540}
+    # Optional: mount a GCP ServiceAccount JSON key for ADC authentication.
+    # volumes:
+    #   - ./credentials/gcp-sa.json:/run/secrets/gcp-sa.json:ro
+    ports:
+      - "${LOGGER_PORT:-8888}:8888"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8888'"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  logger-fe:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.logger-fe
+    depends_on:
+      logger:
+        condition: service_healthy
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      LOGGER_API_BASE_URL: http://logger:8888/logs
+      LOGGER_FE_LISTEN_ADDR: 0.0.0.0:8080
+    ports:
+      - "${LOGGER_FE_PORT:-8080}:8080"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8080'"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+  monitoring:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.monitoring
+    depends_on:
+      postgres:
+        condition: service_healthy
+      # Serialize embedded Diesel migrations on a fresh database.
+      logger:
+        condition: service_healthy
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      DATABASE_URL: postgres://${POSTGRES_USER:-armory}:${POSTGRES_PASSWORD:-change-me}@postgres:5432/${POSTGRES_DB:-armory}
+      GKE_CLUSTER_ENDPOINT: ${GKE_CLUSTER_ENDPOINT:?Set GKE_CLUSTER_ENDPOINT in .env}
+      GKE_CLUSTER_NAMESPACE: ${GKE_CLUSTER_NAMESPACE:-default}
+      GKE_CLUSTER_REGION: ${GKE_CLUSTER_REGION:?Set GKE_CLUSTER_REGION in .env}
+      GCP_ID: ${GCP_ID:?Set GCP_ID in .env}
+      PROJECT_NAME: ${PROJECT_NAME:?Set PROJECT_NAME in .env}
+      GKE_POD_PHRASES: ${GKE_POD_PHRASES:-}
+      CORS_ALLOWED_ORIGIN: ${METRICS_CORS_ORIGIN:-http://localhost:8081}
+      GCP_AUTH_METHOD: ${GCP_AUTH_METHOD:-iam}
+      GOOGLE_APPLICATION_CREDENTIALS: ${GOOGLE_APPLICATION_CREDENTIALS:-}
+      GCP_PROJECT: ${GCP_PROJECT:-}
+      GCP_CREDENTIALS_PATH: ${GCP_CREDENTIALS_PATH:-}
+      GCP_TOKEN: ${GCP_TOKEN:-}
+      USE_CGROUP_V2: ${USE_CGROUP_V2:-true}
+      POLL_INTERVAL_SECS: ${POLL_INTERVAL_SECS:-60}
+      TOKEN_REFRESH_SECS: ${TOKEN_REFRESH_SECS:-3540}
+    # Optional: mount a GCP ServiceAccount JSON key for ADC authentication.
+    # volumes:
+    #   - ./credentials/gcp-sa.json:/run/secrets/gcp-sa.json:ro
+    ports:
+      - "${MONITORING_PORT:-8889}:8889"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8889'"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+      start_period: 30s
+    restart: unless-stopped
+
+  metrics-fe:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.metrics-fe
+    depends_on:
+      monitoring:
+        condition: service_healthy
+    environment:
+      RUST_LOG: ${RUST_LOG:-info}
+      METRICS_API_BASE_URL: http://monitoring:8889/pod-metrics
+      METRICS_FE_LISTEN_ADDR: 0.0.0.0:8081
+    ports:
+      - "${METRICS_FE_PORT:-8081}:8081"
+    healthcheck:
+      test: ["CMD-SHELL", "bash -c 'echo > /dev/tcp/127.0.0.1/8081'"]
+      interval: 10s
+      timeout: 3s
+      retries: 5
+    restart: unless-stopped
+
+volumes:
+  postgres_data:
